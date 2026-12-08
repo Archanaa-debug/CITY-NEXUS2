@@ -1,0 +1,10 @@
+node_modules/
+.env
+**/.env
+dist/
+build/
+__pycache__/
+.venv/
+venv/backend/data/geospatial/coimbatore_roads.geojson
+
+backend/data/geospatial/coimbatore_roads.geojson
