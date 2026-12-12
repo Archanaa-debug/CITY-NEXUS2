@@ -74,6 +74,17 @@ interface MapBounds {
     west: number;
 }
 
+function isValidMapCoordinate(value: unknown): value is number[] {
+    if (!Array.isArray(value)) return false;
+    const [longitude, latitude] = value;
+    return typeof longitude === "number" &&
+        typeof latitude === "number" &&
+        Number.isFinite(longitude) &&
+        Number.isFinite(latitude) &&
+        Math.abs(longitude) <= 180 &&
+        Math.abs(latitude) <= 90;
+}
+
 async function fetchCurrentTraffic(
     apiBaseUrl: string,
     allowRefresh: boolean
@@ -117,8 +128,8 @@ observedAt?: string;
 latitude?: number | null;
 longitude?: number | null;
 geometry?: {
-type: string;
-coordinates: any;
+    type: string;
+    coordinates: unknown;
 } | null;
 }
 
@@ -217,7 +228,7 @@ async function fetchApi(
 apiBaseUrl: string,
 endpoint: string,
 method = "GET"
-): Promise<any> {
+): Promise<unknown> {
 const token = getToken();
 
 
@@ -246,77 +257,73 @@ return response.json();
 
 }
 
-function extractRows<T>(result: any): T[] {
-if (Array.isArray(result)) return result;
-if (Array.isArray(result?.data)) return result.data;
-if (Array.isArray(result?.data?.rows)) return result.data.rows;
-if (Array.isArray(result?.rows)) return result.rows;
-if (Array.isArray(result?.data?.data)) return result.data.data;
-
-
-return [];
-
-
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : null;
 }
 
-function extractRoads(result: any): FeatureCollection {
-const possibleValues = [
-result?.data?.data,
-result?.data,
-result?.roads,
-result?.data?.roads,
-result,
-];
+function extractRows<T>(result: unknown): T[] {
+    if (Array.isArray(result)) return result as T[];
 
+    const root = asRecord(result);
+    const data = asRecord(root?.data);
+    const candidates = [
+        root?.data,
+        data?.rows,
+        root?.rows,
+        data?.data,
+    ];
 
-for (const value of possibleValues) {
-    if (
-        value?.type === "FeatureCollection" &&
-        Array.isArray(value.features)
-    ) {
+    for (const candidate of candidates) {
+        if (Array.isArray(candidate)) return candidate as T[];
+    }
+
+    return [];
+}
+
+function isRoadFeature(value: unknown): value is Feature {
+    const feature = asRecord(value);
+    const geometry = asRecord(feature?.geometry);
+    return feature?.type === "Feature" &&
+        geometry !== null &&
+        Array.isArray(geometry.coordinates) &&
+        (geometry.type === "LineString" ||
+            geometry.type === "MultiLineString");
+}
+
+function extractRoads(result: unknown): FeatureCollection {
+    const root = asRecord(result);
+    const data = asRecord(root?.data);
+    const nestedData = asRecord(data?.data);
+    const possibleValues = [
+        nestedData,
+        root?.data,
+        root?.roads,
+        data?.roads,
+        root,
+    ];
+
+    for (const value of possibleValues) {
+        const collection = asRecord(value);
+        if (!collection || !Array.isArray(collection.features)) continue;
+
         return {
             type: "FeatureCollection",
-            features: value.features.filter(
-                (feature: any) =>
-                    feature?.type === "Feature" &&
-                    feature.geometry &&
-                    (
-                        feature.geometry.type === "LineString" ||
-                        feature.geometry.type === "MultiLineString"
-                    )
-            ),
+            features: collection.features.filter(isRoadFeature),
         };
     }
 
-    if (Array.isArray(value?.features)) {
-        return {
-            type: "FeatureCollection",
-            features: value.features.filter(
-                (feature: any) =>
-                    feature?.type === "Feature" &&
-                    feature.geometry &&
-                    (
-                        feature.geometry.type === "LineString" ||
-                        feature.geometry.type === "MultiLineString"
-                    )
-            ),
-        };
-    }
+    return EMPTY_ROADS;
 }
 
-return EMPTY_ROADS;
+function extractWeather(result: unknown): WeatherData {
+    const root = asRecord(result);
+    const nestedData = asRecord(asRecord(root?.data)?.data);
+    const data = nestedData ?? asRecord(root?.data) ?? root;
+    const condition = data?.weather_condition ?? data?.weatherCondition;
 
-
-}
-
-function extractWeather(result: any): WeatherData {
-const data =
-result?.data?.data ??
-result?.data ??
-result;
-
-
-return {
+    return {
     temperature_c: getNumber(
         data,
         ["temperature_c", "temperature"],
@@ -341,10 +348,9 @@ return {
         null
     ),
 
-    weather_condition:
-        data?.weather_condition ??
-        data?.weatherCondition ??
-        "Weather unavailable",
+    weather_condition: typeof condition === "string"
+        ? condition
+        : "Weather unavailable",
 };
 
 
@@ -392,21 +398,27 @@ async function fetchCurrentWeather(apiBaseUrl: string): Promise<WeatherData> {
 }
 
 function getNumber(
-properties: any,
-keys: string[],
+properties: unknown,
+keys: readonly string[],
 fallback: number | null
 ): number | null {
-for (const key of keys) {
-const value = properties?.[key];
+const record = asRecord(properties);
+if (!record) return fallback;
 
+for (const key of keys) {
+const value = record[key];
+
+    const numberValue =
+        typeof value === "number"
+            ? value
+            : typeof value === "string" && value.trim() !== ""
+                ? Number(value)
+                : Number.NaN;
 
     if (
-        value !== null &&
-        value !== undefined &&
-        value !== "" &&
-        Number.isFinite(Number(value))
+        Number.isFinite(numberValue)
     ) {
-        return Number(value);
+        return numberValue;
     }
 }
 
@@ -450,14 +462,15 @@ function getTrafficRiskLevel(
 }
 
 function getSeverity(
-properties: any,
+properties: unknown,
 view: MapView,
 weather: WeatherData,
 trafficItem?: TrafficData
 ): Severity | "unknown" {
+const roadProperties = asRecord(properties) ?? {};
 if (view === "temperature") {
 const value = getNumber(
-properties,
+roadProperties,
 ["temperature_c", "temperature", "temp"],
 weather.temperature_c
 );
@@ -468,7 +481,7 @@ weather.temperature_c
 
 if (view === "humidity") {
     const value = getNumber(
-        properties,
+        roadProperties,
         ["humidity_percent", "humidity"],
         weather.humidity_percent
     );
@@ -478,7 +491,7 @@ if (view === "humidity") {
 
 if (view === "flooding") {
     const value = getNumber(
-        properties,
+        roadProperties,
         ["rainfall_mm", "rainfall", "precipitation"],
         weather.rainfall_mm
     );
@@ -486,7 +499,7 @@ if (view === "flooding") {
     return classify(value, 2, 10);
 }
 
-const congestion = getTrafficRiskLevel(trafficItem, properties);
+const congestion = getTrafficRiskLevel(trafficItem, roadProperties);
 
 return classify(congestion, 1, 2);
 
@@ -554,29 +567,30 @@ function getTrafficPosition(item: TrafficData): [number, number] | null {
     }
 
     const geometry = item.geometry;
-    if (
-        !geometry ||
-        (geometry.type !== "LineString" &&
-            geometry.type !== "MultiLineString")
+    if (!geometry) return null;
+
+    const lineCoordinates: unknown[] = [];
+    if (geometry.type === "LineString" && Array.isArray(geometry.coordinates)) {
+        lineCoordinates.push(...geometry.coordinates);
+    } else if (
+        geometry.type === "MultiLineString" &&
+        Array.isArray(geometry.coordinates)
     ) {
+        for (const line of geometry.coordinates) {
+            if (Array.isArray(line)) lineCoordinates.push(...line);
+        }
+    } else {
         return null;
     }
 
-    const lineCoordinates = geometry.type === "LineString"
-        ? geometry.coordinates
-        : geometry.coordinates.flat();
-    const validCoordinates = lineCoordinates.filter(
-        (point: unknown) =>
-            Array.isArray(point) &&
-            Number.isFinite(Number(point[0])) &&
-            Number.isFinite(Number(point[1])) &&
-            Math.abs(Number(point[0])) <= 180 &&
-            Math.abs(Number(point[1])) <= 90
-    );
+    const validCoordinates = lineCoordinates.filter(isValidMapCoordinate);
     if (validCoordinates.length === 0) return null;
 
     const midpoint = validCoordinates[Math.floor(validCoordinates.length / 2)];
-    return [Number(midpoint[1]), Number(midpoint[0])];
+    if (!midpoint || midpoint[0] === undefined || midpoint[1] === undefined) {
+        return null;
+    }
+    return [midpoint[1], midpoint[0]];
 }
 
 function getNearestTrafficItem(
@@ -1036,26 +1050,22 @@ function getIncidentSeverity(severity: string): Severity {
     return "low";
 }
 
-function getRoadId(properties: any): string | null {
-const value =
-properties?.roadId ??
-properties?.road_id ??
-properties?.id ??
-properties?.osm_id ??
-properties?.osmid;
+function getRoadId(properties: unknown): string | null {
+    const record = asRecord(properties);
+    const value =
+        record?.roadId ??
+        record?.road_id ??
+        record?.id ??
+        record?.osm_id ??
+        record?.osmid;
 
-
-if (value === undefined || value === null) {
-    return null;
-}
-
-return String(value);
-
-
+    return value === undefined || value === null
+        ? null
+        : String(value);
 }
 
 function getRoadName(feature: Feature): string {
-    const properties: any = feature.properties ?? {};
+    const properties = asRecord(feature.properties) ?? {};
     const nameKeys = [
         "name",
         "name:en",
@@ -1110,59 +1120,45 @@ function getRoadName(feature: Feature): string {
 function getRoadMidpoint(
 geometry: Geometry
 ): [number, number] | null {
-let coordinates: any[] = [];
+    let coordinates: unknown[];
+    if (geometry.type === "LineString") {
+        coordinates = geometry.coordinates;
+    } else if (geometry.type === "MultiLineString") {
+        coordinates = geometry.coordinates.flat();
+    } else {
+        return null;
+    }
 
+    const validCoordinates = coordinates.filter(isValidMapCoordinate);
 
-if (geometry.type === "LineString") {
-    coordinates = geometry.coordinates;
-} else if (geometry.type === "MultiLineString") {
-    coordinates = geometry.coordinates.flat();
-} else {
-    return null;
-}
+    if (validCoordinates.length === 0) {
+        return null;
+    }
 
-const validCoordinates = coordinates.filter(
-    (point: any) =>
-        Array.isArray(point) &&
-        Number.isFinite(Number(point[0])) &&
-        Number.isFinite(Number(point[1])) &&
-        Math.abs(Number(point[0])) <= 180 &&
-        Math.abs(Number(point[1])) <= 90
-);
-
-if (validCoordinates.length === 0) {
-    return null;
-}
-
-const middle =
-    validCoordinates[
+    const middle = validCoordinates[
         Math.floor(validCoordinates.length / 2)
     ];
+    if (!middle || middle[0] === undefined || middle[1] === undefined) {
+        return null;
+    }
 
-return [
-    Number(middle[1]),
-    Number(middle[0]),
-];
-
-
+    return [middle[1], middle[0]];
 }
 
-function isAlternativeRoad(properties: any): boolean {
-const value =
-properties?.isAlternative ??
-properties?.is_alternative ??
-properties?.alternative ??
-properties?.route_type;
+function isAlternativeRoad(properties: unknown): boolean {
+    const record = asRecord(properties);
+    const value =
+        record?.isAlternative ??
+        record?.is_alternative ??
+        record?.alternative ??
+        record?.route_type;
 
-
-return (
-    value === true ||
-    value === 1 ||
-    value === "true" ||
-    String(value).toLowerCase() === "alternative"
-);
-
-
+    return (
+        value === true ||
+        value === 1 ||
+        value === "true" ||
+        String(value).toLowerCase() === "alternative"
+    );
 }
 
 function MapResizer() {
@@ -1631,7 +1627,7 @@ const roadMarkers = useMemo<RoadMarker[]>(() => {
     roads.features.forEach((feature, index) => {
         if (!feature.geometry) return;
 
-        const properties: any = feature.properties ?? {};
+        const properties = asRecord(feature.properties) ?? {};
         if (scenarioView === "traffic" && isAlternativeRoad(properties)) return;
 
         const position = getRoadMidpoint(feature.geometry);

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { Router, type NextFunction, type Request, type Response } from "express";
 
 import {
@@ -5,66 +7,46 @@ import {
     registerUser,
 } from "../services/authService.js";
 import { requireAuth } from "../middleware/authMiddleware.js";
+import { LoginRateLimiter } from "../services/loginRateLimiter.js";
 
 const router = Router();
 
-const loginAttempts = new Map<string, {
-    count: number;
-    firstAttemptAt: number;
-}>();
-
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const MAX_LOGIN_ATTEMPTS = 5;
+const loginRateLimiter = new LoginRateLimiter(
+    10_000,
+    LOGIN_WINDOW_MS,
+    5
+);
+const MAX_PASSWORD_LENGTH = 1024;
 
-function getClientKey(req: Request, email: unknown): string {
-    return `${req.ip ?? "unknown"}:${typeof email === "string" ? email.trim().toLowerCase() : "unknown"}`;
+function getClientKey(req: Request): string {
+    return req.ip ?? "unknown";
 }
 
-function isLoginRateLimited(key: string): boolean {
-    const attempt = loginAttempts.get(key);
-
-    if (!attempt) {
-        return false;
-    }
-
-    if (Date.now() - attempt.firstAttemptAt >= LOGIN_WINDOW_MS) {
-        loginAttempts.delete(key);
-        return false;
-    }
-
-    return attempt.count >= MAX_LOGIN_ATTEMPTS;
+function getEmailKey(email: unknown): string {
+    const normalizedEmail =
+        typeof email === "string" ? email.trim().toLowerCase() : "";
+    return createHash("sha256").update(normalizedEmail).digest("hex");
 }
 
-function recordFailedLogin(key: string): void {
-    const now = Date.now();
-
-    for (const [storedKey, storedAttempt] of loginAttempts) {
-        if (now - storedAttempt.firstAttemptAt >= LOGIN_WINDOW_MS) {
-            loginAttempts.delete(storedKey);
-        }
-    }
-
-    const attempt = loginAttempts.get(key);
-
-    if (!attempt || now - attempt.firstAttemptAt >= LOGIN_WINDOW_MS) {
-        loginAttempts.set(key, {
-            count: 1,
-            firstAttemptAt: now,
-        });
-        return;
-    }
-
-    attempt.count += 1;
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isValidEmail(email: unknown): email is string {
-    return typeof email === "string" &&
-        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+    if (typeof email !== "string") {
+        return false;
+    }
+
+    const normalizedEmail = email.trim();
+    return normalizedEmail.length <= 255 &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
 }
 
 function isValidPassword(password: unknown): password is string {
     return typeof password === "string" &&
         password.length >= 8 &&
+        password.length <= MAX_PASSWORD_LENGTH &&
         /[a-z]/.test(password) &&
         /[A-Z]/.test(password) &&
         /\d/.test(password);
@@ -75,10 +57,19 @@ router.post(
     async (req: Request, res: Response, next: NextFunction) => {
         try {
             res.setHeader("Cache-Control", "no-store");
+            if (!isRecord(req.body)) {
+                res.status(400).json({
+                    success: false,
+                    message: "Request body must be a JSON object.",
+                });
+                return;
+            }
             const { email, fullName, password } = req.body;
 
             if (!isValidEmail(email) || typeof fullName !== "string" ||
-                fullName.trim().length < 2 || !isValidPassword(password)) {
+                fullName.trim().length < 2 ||
+                fullName.trim().length > 120 ||
+                !isValidPassword(password)) {
                 res.status(400).json({
                     success: false,
                     message: "Enter a valid name, email, and password with 8+ characters, uppercase, lowercase, and a number.",
@@ -106,10 +97,18 @@ router.post(
     async (req: Request, res: Response, next: NextFunction) => {
         try {
             res.setHeader("Cache-Control", "no-store");
+            if (!isRecord(req.body)) {
+                res.status(400).json({
+                    success: false,
+                    message: "Request body must be a JSON object.",
+                });
+                return;
+            }
             const { email, password } = req.body;
-            const clientKey = getClientKey(req, email);
+            const clientKey = getClientKey(req);
+            const emailKey = getEmailKey(email);
 
-            if (isLoginRateLimited(clientKey)) {
+            if (loginRateLimiter.isLimited(clientKey)) {
                 res.setHeader("Retry-After", String(LOGIN_WINDOW_MS / 1000));
                 res.status(429).json({
                     success: false,
@@ -118,12 +117,14 @@ router.post(
                 return;
             }
 
-            const result = isValidEmail(email) && typeof password === "string"
+            const result = isValidEmail(email) &&
+                typeof password === "string" &&
+                password.length <= MAX_PASSWORD_LENGTH
                 ? await loginUser(email, password)
                 : null;
 
             if (!result) {
-                recordFailedLogin(clientKey);
+                loginRateLimiter.recordFailure(clientKey, emailKey);
                 res.status(401).json({
                     success: false,
                     message: "Email or password is incorrect.",
@@ -131,7 +132,7 @@ router.post(
                 return;
             }
 
-            loginAttempts.delete(clientKey);
+            loginRateLimiter.clear(clientKey, emailKey);
 
             res.status(200).json({ success: true, data: result });
         } catch (error) {

@@ -27,7 +27,6 @@ function ProtectedLayout() {
 
     useEffect(() => {
         if (!token) {
-            setSessionValid(false);
             return;
         }
 

@@ -5,11 +5,19 @@ import {
     requireAuth,
     requireRole,
 } from "../middleware/authMiddleware.js";
+import {
+    isValidIncidentId,
+    parseIncidentCoordinates,
+} from "../services/incidentValidation.js";
 
 const router = Router();
 
 const severityValues = ["low", "medium", "high"] as const;
 type IncidentSeverity = typeof severityValues[number];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function getSeverityValue(value: unknown): number {
     if (value === "high" || value === 3 || value === "3") {
@@ -112,6 +120,14 @@ router.post(
     requireAuth,
     async (req: Request, res: Response, next: NextFunction) => {
         try {
+            if (!isRecord(req.body)) {
+                res.status(400).json({
+                    success: false,
+                    message: "Incident request body must be a JSON object.",
+                });
+                return;
+            }
+
             const {
                 type,
                 title,
@@ -136,23 +152,14 @@ router.post(
                 return;
             }
 
-            const hasCoordinateInput =
-                latitude !== "" &&
-                latitude !== null &&
-                latitude !== undefined &&
-                longitude !== "" &&
-                longitude !== null &&
-                longitude !== undefined;
-            const latitudeValue = Number(latitude);
-            const longitudeValue = Number(longitude);
-            const hasLocation =
-                hasCoordinateInput &&
-                Number.isFinite(latitudeValue) &&
-                Number.isFinite(longitudeValue) &&
-                latitudeValue >= -90 &&
-                latitudeValue <= 90 &&
-                longitudeValue >= -180 &&
-                longitudeValue <= 180;
+            const coordinates = parseIncidentCoordinates(latitude, longitude);
+            if (!coordinates) {
+                res.status(400).json({
+                    success: false,
+                    message: "Latitude and longitude must be valid coordinates provided together.",
+                });
+                return;
+            }
 
             const result = await pool.query(
                 `
@@ -193,17 +200,17 @@ router.post(
                     title.trim().slice(0, 255),
                     description.trim(),
                     getSeverityValue(severity),
-                    hasLocation,
-                    longitudeValue,
-                    latitudeValue,
-                    JSON.stringify({ source: "community-report" }),
+                    coordinates.hasLocation,
+                    coordinates.longitude,
+                    coordinates.latitude,
+                    JSON.stringify({ source: "incident-api" }),
                     req.user?.id ?? null,
                 ]
             );
 
             res.status(201).json({
                 success: true,
-                message: "Community report submitted for review.",
+                message: "Incident reported.",
                 data: {
                     id: result.rows[0].id,
                     status: "reported",
@@ -222,6 +229,14 @@ router.get(
     requireRole("operator", "admin"),
     async (req: Request, res: Response, next: NextFunction) => {
         try {
+            if (!isValidIncidentId(req.params.id)) {
+                res.status(400).json({
+                    success: false,
+                    message: "Invalid incident ID.",
+                });
+                return;
+            }
+
             const result = await pool.query(
                 `
                     SELECT
@@ -256,6 +271,14 @@ router.patch(
     requireRole("operator", "admin"),
     async (req: Request, res: Response, next: NextFunction) => {
         try {
+            if (!isValidIncidentId(req.params.id)) {
+                res.status(400).json({
+                    success: false,
+                    message: "Invalid incident ID.",
+                });
+                return;
+            }
+
             const allowedStatuses = [
                 "reported",
                 "investigating",
@@ -263,7 +286,11 @@ router.patch(
                 "resolved",
             ];
 
-            if (!allowedStatuses.includes(req.body.status)) {
+            if (
+                !isRecord(req.body) ||
+                typeof req.body.status !== "string" ||
+                !allowedStatuses.includes(req.body.status)
+            ) {
                 res.status(400).json({
                     success: false,
                     message: "Invalid incident status.",

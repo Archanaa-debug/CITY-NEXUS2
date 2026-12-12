@@ -50,13 +50,20 @@ async function hashPassword(password: string): Promise<string> {
     return `${salt}:${derivedKey.toString("hex")}`;
 }
 
+let dummyPasswordHash: Promise<string> | undefined;
+
 async function verifyPassword(
     password: string,
     storedHash: string
 ): Promise<boolean> {
     const [salt, keyHex] = storedHash.split(":");
 
-    if (!salt || !keyHex) {
+    if (
+        !salt ||
+        !keyHex ||
+        !/^[a-f0-9]{32}$/i.test(salt) ||
+        !/^[a-f0-9]{128}$/i.test(keyHex)
+    ) {
         return false;
     }
 
@@ -82,9 +89,19 @@ function signPayload(payload: TokenPayload): string {
 }
 
 function readToken(token: string): TokenPayload | null {
-    const [encodedPayload, signature] = token.split(".");
+    const parts = token.split(".");
+    if (parts.length !== 2) {
+        return null;
+    }
 
-    if (!encodedPayload || !signature) {
+    const [encodedPayload, signature] = parts;
+
+    if (
+        !encodedPayload ||
+        !signature ||
+        !/^[A-Za-z0-9_-]+$/.test(encodedPayload) ||
+        !/^[A-Za-z0-9_-]+$/.test(signature)
+    ) {
         return null;
     }
 
@@ -95,10 +112,12 @@ function readToken(token: string): TokenPayload | null {
         .update(encodedPayload)
         .digest("base64url");
 
-    if (signature.length !== expectedSignature.length ||
+    const providedSignature = Buffer.from(signature);
+    const expectedSignatureBuffer = Buffer.from(expectedSignature);
+    if (providedSignature.length !== expectedSignatureBuffer.length ||
         !timingSafeEqual(
-            Buffer.from(signature),
-            Buffer.from(expectedSignature)
+            providedSignature,
+            expectedSignatureBuffer
         )) {
         return null;
     }
@@ -179,7 +198,15 @@ export async function loginUser(
 
     const row = result.rows[0];
 
-    if (!row || !(await verifyPassword(password, row.password_hash))) {
+    if (!row) {
+        dummyPasswordHash ??= hashPassword(
+            "city-nexus-unknown-account-password"
+        );
+        await verifyPassword(password, await dummyPasswordHash);
+        return null;
+    }
+
+    if (!(await verifyPassword(password, row.password_hash))) {
         return null;
     }
 

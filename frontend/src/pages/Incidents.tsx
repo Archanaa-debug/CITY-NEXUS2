@@ -38,7 +38,37 @@ interface StatusHistoryEntry {
     changed_at: string;
 }
 
-const reportHistoryKey = "city-nexus-community-reports";
+interface CommunityReport {
+    id: string;
+    reportedBy: string;
+    type: string;
+    title: string;
+    description: string;
+    severity: "low" | "medium" | "high";
+    status: string;
+    latitude: number | null;
+    longitude: number | null;
+    reportedAt: string;
+    createdAt: string;
+}
+
+interface ApiListResponse<T> {
+    success: boolean;
+    message?: string;
+    data?: T[];
+    pagination?: {
+        hasMore: boolean;
+    };
+}
+
+async function fetchMyCommunityReports(): Promise<CommunityReport[]> {
+    const response = await apiFetch("/api/community-reports/mine");
+    const result = await response.json() as ApiListResponse<CommunityReport>;
+    if (!response.ok || !result.success || !result.data) {
+        throw new Error(result.message || "Unable to load your community reports.");
+    }
+    return result.data;
+}
 
 function Incidents() {
 
@@ -58,6 +88,9 @@ function Incidents() {
         currentUserRole === "operator" || currentUserRole === "admin";
 
     const [incidents, setIncidents] =
+        useState<CityAlert[]>([]);
+
+    const [alerts, setAlerts] =
         useState<CityAlert[]>([]);
 
     const [loading, setLoading] =
@@ -90,100 +123,154 @@ function Incidents() {
     const [reportSubmitting, setReportSubmitting] =
         useState(false);
 
-    const [myReports, setMyReports] =
-        useState<CityAlert[]>(() => {
-            try {
-                const savedReports = localStorage.getItem(reportHistoryKey);
-                return savedReports ? JSON.parse(savedReports) : [];
-            } catch {
-                return [];
-            }
-        });
+    const [reportLoading, setReportLoading] =
+        useState(true);
 
-    useEffect(() => {
-        localStorage.setItem(
-            reportHistoryKey,
-            JSON.stringify(myReports)
-        );
-    }, [myReports]);
+    const [reportError, setReportError] =
+        useState<string | null>(null);
+
+    const [editingReportId, setEditingReportId] =
+        useState<string | null>(null);
+
+    const [myReports, setMyReports] =
+        useState<CommunityReport[]>([]);
+
+    const [moderationReports, setModerationReports] =
+        useState<CommunityReport[]>([]);
+
+    const [moderationOffset, setModerationOffset] =
+        useState(0);
+
+    const [moderationHasMore, setModerationHasMore] =
+        useState(false);
+
+    const [moderationLoading, setModerationLoading] =
+        useState(false);
+
+    const [moderationError, setModerationError] =
+        useState<string | null>(null);
+
+    const [moderationUpdatingId, setModerationUpdatingId] =
+        useState<string | null>(null);
 
     useEffect(() => {
 
         async function fetchIncidents() {
+            setLoading(true);
+            setError(null);
+            const [alertsResult, incidentsResult] = await Promise.allSettled([
+                apiFetch("/api/alerts"),
+                apiFetch("/api/incidents"),
+            ]);
+            const failures: string[] = [];
 
+            if (alertsResult.status === "fulfilled") {
+                const result = await alertsResult.value.json() as ApiListResponse<CityAlert>;
+                if (alertsResult.value.ok && result.success && result.data) {
+                    setAlerts(result.data);
+                } else {
+                    failures.push(result.message || "Unable to load generated city alerts.");
+                }
+            } else {
+                failures.push("Unable to connect to the alert service.");
+            }
+
+            if (incidentsResult.status === "fulfilled") {
+                const result = await incidentsResult.value.json() as ApiListResponse<CityAlert>;
+                if (incidentsResult.value.ok && result.success && result.data) {
+                    setIncidents(result.data);
+                } else {
+                    failures.push(result.message || "Unable to load existing incidents.");
+                }
+            } else {
+                failures.push("Unable to connect to the incident service.");
+            }
+
+            setError(failures.length > 0 ? failures.join(" ") : null);
+            setLoading(false);
+        }
+
+        async function fetchReports() {
+            setReportLoading(true);
+            setReportError(null);
             try {
-
-                setLoading(true);
-                setError(null);
-
-                const [alertsResponse, incidentsResponse] =
-                    await Promise.all([
-                        apiFetch("/api/alerts"),
-                        apiFetch("/api/incidents"),
-                    ]);
-
-                if (!alertsResponse.ok) {
-                    throw new Error(
-                        "Unable to connect to the alert service."
-                    );
-                }
-
-                const alertsResult = await alertsResponse.json();
-                const incidentsResult = incidentsResponse.ok
-                    ? await incidentsResponse.json()
-                    : { data: [] };
-
-                if (!alertsResult.success) {
-                    throw new Error(
-                        alertsResult.message ||
-                        "Unable to load city alerts."
-                    );
-                }
-
-                setIncidents(
-                    [
-                        ...(incidentsResult.data ?? []),
-                        ...(alertsResult.data ?? []),
-                    ]
+                setMyReports(await fetchMyCommunityReports());
+            } catch (loadError) {
+                setReportError(
+                    loadError instanceof Error
+                        ? loadError.message
+                        : "Unable to load community reports."
                 );
-
-            } catch (error) {
-
-                console.error(
-                    "Unable to load incidents:",
-                    error
-                );
-
-                setError(
-                    error instanceof Error
-                        ? error.message
-                        : "Unable to load incidents."
-                );
-
             } finally {
-
-                setLoading(false);
-
+                setReportLoading(false);
             }
         }
 
-        fetchIncidents();
-
+        void fetchIncidents();
+        void fetchReports();
     }, []);
+
+    useEffect(() => {
+        if (!canManageIncidents) {
+            return;
+        }
+
+        let isCurrent = true;
+
+        async function fetchReportsForReview() {
+            setModerationLoading(true);
+            setModerationError(null);
+            try {
+                const response = await apiFetch(
+                    `/api/community-reports?limit=50&offset=${moderationOffset}`
+                );
+                const result =
+                    await response.json() as ApiListResponse<CommunityReport>;
+                if (!response.ok || !result.success || !result.data) {
+                    throw new Error(
+                        result.message || "Unable to load reports for review."
+                    );
+                }
+                if (isCurrent) {
+                    setModerationReports(result.data);
+                    setModerationHasMore(result.pagination?.hasMore ?? false);
+                }
+            } catch (loadError) {
+                if (isCurrent) {
+                    setModerationError(
+                        loadError instanceof Error
+                            ? loadError.message
+                            : "Unable to load reports for review."
+                    );
+                }
+            } finally {
+                if (isCurrent) {
+                    setModerationLoading(false);
+                }
+            }
+        }
+
+        void fetchReportsForReview();
+        return () => {
+            isCurrent = false;
+        };
+    }, [canManageIncidents, moderationOffset]);
 
     async function submitReport(event: React.FormEvent<HTMLFormElement>) {
         event.preventDefault();
         setReportSubmitting(true);
         setReportMessage("");
+        const isEditing = editingReportId !== null;
 
         try {
             const response = await apiFetch(
-                "/api/incidents",
+                editingReportId
+                    ? `/api/community-reports/${editingReportId}`
+                    : "/api/community-reports",
                 {
-                    method: "POST",
+                    method: editingReportId ? "PATCH" : "POST",
                     headers: {
                         "Content-Type": "application/json",
-                        Authorization: `Bearer ${localStorage.getItem("city-nexus-token") ?? ""}`,
                     },
                     body: JSON.stringify(report),
                 }
@@ -196,25 +283,6 @@ function Incidents() {
                 );
             }
 
-            const storedReport: CityAlert = {
-                id: result.data.id,
-                type: report.type,
-                title: report.title,
-                description: report.description,
-                severity: report.severity as CityAlert["severity"],
-                status: "reported",
-                createdAt: result.data.createdAt,
-            };
-
-            setMyReports((currentReports) => [
-                storedReport,
-                ...currentReports,
-            ]);
-            setIncidents((currentIncidents) => [
-                storedReport,
-                ...currentIncidents,
-            ]);
-
             setReport({
                 type: "flooding",
                 title: "",
@@ -223,9 +291,23 @@ function Incidents() {
                 latitude: "",
                 longitude: "",
             });
+            setEditingReportId(null);
             setReportMessage(
-                "Report submitted. City operators can now review it."
+                isEditing
+                    ? "Report updated."
+                    : "Report submitted. City operators can now review it."
             );
+
+            try {
+                setMyReports(await fetchMyCommunityReports());
+                setReportError(null);
+            } catch (refreshError) {
+                setReportError(
+                    refreshError instanceof Error
+                        ? `Report saved, but your report list could not be refreshed: ${refreshError.message}`
+                        : "Report saved, but your report list could not be refreshed."
+                );
+            }
         } catch (error) {
             setReportMessage(
                 error instanceof Error
@@ -234,6 +316,110 @@ function Incidents() {
             );
         } finally {
             setReportSubmitting(false);
+        }
+    }
+
+    function beginEditReport(communityReport: CommunityReport) {
+        setEditingReportId(communityReport.id);
+        setReport({
+            type: communityReport.type,
+            title: communityReport.title,
+            description: communityReport.description,
+            severity: communityReport.severity,
+            latitude: communityReport.latitude?.toString() ?? "",
+            longitude: communityReport.longitude?.toString() ?? "",
+        });
+        setReportMessage("");
+    }
+
+    async function deleteReport(reportId: string) {
+        setReportError(null);
+        try {
+            const response = await apiFetch(
+                `/api/community-reports/${reportId}`,
+                { method: "DELETE" }
+            );
+            const result = await response.json() as { success?: boolean; message?: string };
+            if (!response.ok || !result.success) {
+                throw new Error(result.message || "Unable to delete report.");
+            }
+            setMyReports(await fetchMyCommunityReports());
+            if (editingReportId === reportId) {
+                setEditingReportId(null);
+                setReport({
+                    type: "flooding",
+                    title: "",
+                    description: "",
+                    severity: "medium",
+                    latitude: "",
+                    longitude: "",
+                });
+            }
+        } catch (deleteError) {
+            setReportError(
+                deleteError instanceof Error
+                    ? deleteError.message
+                    : "Unable to delete report."
+            );
+        }
+    }
+
+    async function advanceCommunityReportStatus(report: CommunityReport) {
+        if (!canManageIncidents) {
+            return;
+        }
+
+        const statuses = [
+            "reported",
+            "investigating",
+            "response_active",
+            "resolved",
+        ];
+        const currentIndex = statuses.indexOf(report.status);
+        const nextStatus = statuses[currentIndex + 1];
+        if (nextStatus === undefined) {
+            return;
+        }
+
+        setModerationUpdatingId(report.id);
+        setModerationError(null);
+        try {
+            const response = await apiFetch(
+                `/api/community-reports/${report.id}/status`,
+                {
+                    method: "PATCH",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ status: nextStatus }),
+                }
+            );
+            const result = await response.json() as {
+                success?: boolean;
+                message?: string;
+                data?: CommunityReport;
+            };
+            if (!response.ok || !result.success || !result.data) {
+                throw new Error(
+                    result.message || "Unable to update community report status."
+                );
+            }
+            const updatedReport = result.data;
+            setModerationReports((currentReports) =>
+                currentReports.map((currentReport) =>
+                    currentReport.id === report.id
+                        ? updatedReport
+                        : currentReport
+                )
+            );
+        } catch (updateError) {
+            setModerationError(
+                updateError instanceof Error
+                    ? updateError.message
+                    : "Unable to update community report status."
+            );
+        } finally {
+            setModerationUpdatingId(null);
         }
     }
 
@@ -256,13 +442,14 @@ function Incidents() {
                 method: "PATCH",
                 headers: {
                     "Content-Type": "application/json",
-                    Authorization: `Bearer ${localStorage.getItem("city-nexus-token") ?? ""}`,
                 },
                 body: JSON.stringify({ status: nextStatus }),
             }
         );
 
-        if (!response.ok) {
+        const result = await response.json() as { success?: boolean; message?: string };
+        if (!response.ok || !result.success) {
+            setError(result.message || "Unable to update incident status.");
             return;
         }
 
@@ -313,11 +500,10 @@ function Incidents() {
 
 
     const highPriorityCount =
-        incidents.filter(
+        [...incidents, ...alerts].filter(
             (incident) =>
                 incident.severity === "high"
         ).length;
-
 
     const visibleIncidents =
         incidents.filter(
@@ -339,6 +525,110 @@ function Incidents() {
                 );
             }
         );
+
+    const visibleAlerts =
+        alerts.filter((alert) => {
+            const searchText = incidentSearch.trim().toLowerCase();
+            if (searchText === "") {
+                return true;
+            }
+            return [
+                alert.title,
+                alert.description,
+                alert.recommendedAction ?? "",
+            ].some((value) => value.toLowerCase().includes(searchText));
+        });
+
+    function renderIncident(incident: CityAlert, isPersistentIncident: boolean) {
+        const statusIndex = [
+            "reported",
+            "investigating",
+            "response_active",
+            "resolved",
+        ].indexOf(incident.status ?? "reported");
+
+        return (
+            <div className="summary-line" key={incident.id}>
+                <AlertTriangle size={20} />
+                <div>
+                    <strong>{incident.title}</strong>
+                    <p>{incident.description}</p>
+                    {incident.recommendedAction && (
+                        <p>Recommended action: {incident.recommendedAction}</p>
+                    )}
+                    {isPersistentIncident && incident.status && (
+                        <div className="incident-status-row">
+                            <span>
+                                Status: {incident.status.replace(/_/g, " ")}
+                            </span>
+                            {canManageIncidents && (
+                                <>
+                                    <button
+                                        type="button"
+                                        disabled={statusIndex < 0 || statusIndex >= 3}
+                                        onClick={() => void advanceIncident(incident)}
+                                    >
+                                        Advance status
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => void toggleStatusHistory(incident.id)}
+                                    >
+                                        {expandedHistoryId === incident.id
+                                            ? "Hide history"
+                                            : "View history"}
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    )}
+                    {isPersistentIncident && expandedHistoryId === incident.id && (
+                        <div className="incident-history">
+                            {(historyByIncident[incident.id] ?? []).length === 0
+                                ? "No status changes recorded."
+                                : historyByIncident[incident.id].map((entry) => (
+                                    <p key={entry.id}>
+                                        <Clock3 size={14} />
+                                        {entry.previous_status ?? "created"}
+                                        {" -> "}
+                                        {entry.new_status}
+                                        {" "}
+                                        {entry.changed_by_name
+                                            ? `by ${entry.changed_by_name} `
+                                            : ""}
+                                        {new Date(entry.changed_at).toLocaleString()}
+                                    </p>
+                                ))}
+                        </div>
+                    )}
+                    <button
+                        type="button"
+                        className="incident-simulation-button"
+                        onClick={() =>
+                            navigate("/simulation", { state: { incident } })
+                        }
+                    >
+                        <Play size={14} />
+                        Simulate impact
+                    </button>
+                    <button
+                        type="button"
+                        className="incident-map-button"
+                        onClick={() =>
+                            navigate("/digital-twin", { state: { incident } })
+                        }
+                    >
+                        <MapPin size={14} />
+                        Show on map
+                    </button>
+                    <span>
+                        <Clock3 size={14} />
+                        {new Date(incident.createdAt).toLocaleString()}
+                    </span>
+                </div>
+            </div>
+        );
+    }
 
 
     return (
@@ -415,7 +705,7 @@ function Incidents() {
                         <strong className="card-value">
                             {loading
                                 ? "..."
-                                : incidents.length}
+                                : incidents.length + alerts.length}
                         </strong>
 
                         <span className="card-description">
@@ -488,7 +778,7 @@ function Incidents() {
                 <div className="panel-header">
                     <div>
                         <p className="panel-eyebrow">COMMUNITY SIGNAL</p>
-                        <h3>Report a City Problem</h3>
+                        <h3>{editingReportId ? "Edit Community Report" : "Report a City Problem"}</h3>
                     </div>
                     <span className="coming-status">Operator review</span>
                 </div>
@@ -515,6 +805,7 @@ function Incidents() {
                         Title
                         <input
                             required
+                            maxLength={255}
                             value={report.title}
                             placeholder="Short description of the issue"
                             onChange={(event) =>
@@ -527,6 +818,7 @@ function Incidents() {
                         Details
                         <textarea
                             required
+                            maxLength={5000}
                             value={report.description}
                             placeholder="What is happening and who may be affected?"
                             onChange={(event) =>
@@ -578,28 +870,161 @@ function Incidents() {
                         className="run-simulation-button"
                         disabled={reportSubmitting}
                     >
-                        {reportSubmitting ? "Submitting..." : "Submit report"}
+                        {reportSubmitting
+                            ? "Saving..."
+                            : editingReportId
+                                ? "Save changes"
+                                : "Submit report"}
                     </button>
+                    {editingReportId && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setEditingReportId(null);
+                                setReport({
+                                    type: "flooding",
+                                    title: "",
+                                    description: "",
+                                    severity: "medium",
+                                    latitude: "",
+                                    longitude: "",
+                                });
+                            }}
+                        >
+                            Cancel edit
+                        </button>
+                    )}
                 </form>
 
                 {reportMessage && (
                     <p className="community-report-message">{reportMessage}</p>
                 )}
 
-                {myReports.length > 0 && (
-                    <div className="community-report-history">
-                        <div>
-                            <strong>My submitted reports</strong>
-                            <span>Stored locally and tracked by City Nexus</span>
-                        </div>
-                        {myReports.slice(0, 3).map((myReport) => (
+                {reportError && (
+                    <p className="community-report-message" role="alert">
+                        Unable to load or update community reports: {reportError}
+                    </p>
+                )}
+
+                <div className="community-report-history">
+                    <div>
+                        <strong>My submitted reports</strong>
+                        <span>
+                            {reportLoading
+                                ? "Loading reports from City Nexus..."
+                                : "Reports are saved to your account"}
+                        </span>
+                    </div>
+                    {!reportLoading && !reportError && myReports.length === 0 && (
+                        <p>You have not submitted any community reports.</p>
+                    )}
+                    {myReports.map((myReport) => (
                             <div className="community-report-history__item" key={myReport.id}>
                                 <span>{myReport.title}</span>
                                 <small>
                                     Ref {myReport.id.slice(0, 8)} · {myReport.status}
                                 </small>
+                                {myReport.status === "reported" && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => beginEditReport(myReport)}
+                                        >
+                                            Edit
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => void deleteReport(myReport.id)}
+                                        >
+                                            Delete
+                                        </button>
+                                    </>
+                                )}
                             </div>
-                        ))}
+                    ))}
+                </div>
+
+                {canManageIncidents && (
+                    <div className="community-report-history">
+                        <div>
+                            <strong>Operator review queue</strong>
+                            <span>
+                                {moderationLoading
+                                    ? "Loading reports for review..."
+                                    : "Review submissions and advance their status"}
+                            </span>
+                        </div>
+                        {moderationError && (
+                            <p className="community-report-message" role="alert">
+                                {moderationError}
+                            </p>
+                        )}
+                        {!moderationLoading &&
+                            !moderationError &&
+                            moderationReports.length === 0 && (
+                                <p>No community reports are waiting for review.</p>
+                            )}
+                        {moderationReports.map((communityReport) => {
+                            const statusIndex = [
+                                "reported",
+                                "investigating",
+                                "response_active",
+                                "resolved",
+                            ].indexOf(communityReport.status);
+                            return (
+                                <div
+                                    className="community-report-history__item"
+                                    key={communityReport.id}
+                                >
+                                    <span>
+                                        <strong>{communityReport.title}</strong>
+                                        <br />
+                                        {communityReport.description}
+                                    </span>
+                                    <small>
+                                        {communityReport.type.replace(/_/g, " ")} ·{" "}
+                                        {communityReport.severity} · Reported by{" "}
+                                        {communityReport.reportedBy.slice(0, 8)}
+                                    </small>
+                                    <small>
+                                        Status: {communityReport.status.replace(/_/g, " ")}
+                                    </small>
+                                    <button
+                                        type="button"
+                                        disabled={
+                                            statusIndex < 0 ||
+                                            statusIndex >= 3 ||
+                                            moderationUpdatingId === communityReport.id
+                                        }
+                                        onClick={() =>
+                                            void advanceCommunityReportStatus(communityReport)
+                                        }
+                                    >
+                                        {moderationUpdatingId === communityReport.id
+                                            ? "Updating..."
+                                            : "Advance status"}
+                                    </button>
+                                </div>
+                            );
+                        })}
+                        <div>
+                            <button
+                                type="button"
+                                disabled={moderationOffset === 0 || moderationLoading}
+                                onClick={() =>
+                                    setModerationOffset((offset) => Math.max(0, offset - 50))
+                                }
+                            >
+                                Previous reports
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!moderationHasMore || moderationLoading}
+                                onClick={() => setModerationOffset((offset) => offset + 50)}
+                            >
+                                Next reports
+                            </button>
+                        </div>
                     </div>
                 )}
             </section>
@@ -718,7 +1143,7 @@ function Incidents() {
 
                         {loading
                             ? "Loading"
-                            : `${incidents.length} Active`}
+                            : `${incidents.length + alerts.length} Active`}
 
                     </span>
 
@@ -743,156 +1168,31 @@ function Incidents() {
 
                     )}
 
-                    {!loading &&
-                        !error &&
-                        incidents.length === 0 && (
+                    {!loading && (
+                        <>
+                            <h4>Existing incidents (PostgreSQL)</h4>
+                            {visibleIncidents.map((incident) =>
+                                renderIncident(incident, true)
+                            )}
+                            {incidents.length === 0 && (
+                                <p>No existing database incidents.</p>
+                            )}
 
-                        <p>
-                            No active incidents detected.
-                        </p>
-
-                    )}
-
-                    {!loading &&
-                        !error &&
-                        incidents.length > 0 &&
-                        visibleIncidents.length === 0 && (
-
-                        <p>
-                            No active incident matches "{incidentSearch}".
-                        </p>
-
-                    )}
-
-                    {!loading &&
-                        !error &&
-                        incidentSearch.trim() !== "" &&
-                        visibleIncidents.length > 0 && (
-
-                        <p className="region-search-status region-search-status--problem">
-                            {visibleIncidents.length} active incident{visibleIncidents.length === 1 ? "" : "s"} found.
-                        </p>
-
-                    )}
-
-                    {!loading &&
-                        !error &&
-                        visibleIncidents.map((incident) => (
-
-                            <div
-                                className="summary-line"
-                                key={incident.id}
-                            >
-
-                                <AlertTriangle size={20} />
-
-                                <div>
-
-                                    <strong>
-                                        {incident.title}
-                                    </strong>
-
+                            <h4>Generated city alerts</h4>
+                            {visibleAlerts.map((alert) =>
+                                renderIncident(alert, false)
+                            )}
+                            {alerts.length === 0 && (
+                                <p>No generated city alerts.</p>
+                            )}
+                            {incidentSearch.trim() !== "" &&
+                                visibleIncidents.length + visibleAlerts.length === 0 && (
                                     <p>
-                                        {incident.description}
+                                        No city incidents or alerts match "{incidentSearch}".
                                     </p>
-
-                                    {incident.recommendedAction && (
-
-                                        <p>
-                                            Recommended action: {incident.recommendedAction}
-                                        </p>
-
-                                    )}
-
-                                    {incident.status && (
-                                        <div className="incident-status-row">
-                                            <span>
-                                                Status: {incident.status.replace(/_/g, " ")}
-                                            </span>
-                                            {canManageIncidents && (
-                                                <>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => void advanceIncident(incident)}
-                                                    >
-                                                        Advance status
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => void toggleStatusHistory(incident.id)}
-                                                    >
-                                                        {expandedHistoryId === incident.id
-                                                            ? "Hide history"
-                                                            : "View history"}
-                                                    </button>
-                                                </>
-                                            )}
-                                        </div>
-                                    )}
-
-                                    {expandedHistoryId === incident.id && (
-                                        <div className="incident-history">
-                                            {(historyByIncident[incident.id] ?? []).length === 0
-                                                ? "No status changes recorded."
-                                                : historyByIncident[incident.id].map((entry) => (
-                                                    <p key={entry.id}>
-                                                        <Clock3 size={14} />
-                                                        {entry.previous_status ?? "created"}
-                                                        {" -> "}
-                                                        {entry.new_status}
-                                                        {" "}
-                                                        {entry.changed_by_name
-                                                            ? `by ${entry.changed_by_name} `
-                                                            : ""}
-                                                        {new Date(entry.changed_at).toLocaleString()}
-                                                    </p>
-                                                ))}
-                                        </div>
-                                    )}
-
-                                    <button
-                                        type="button"
-                                        className="incident-simulation-button"
-                                        onClick={() =>
-                                            navigate("/simulation", {
-                                                state: {
-                                                    incident,
-                                                },
-                                            })
-                                        }
-                                    >
-                                        <Play size={14} />
-                                        Simulate impact
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        className="incident-map-button"
-                                        onClick={() =>
-                                            navigate("/digital-twin", {
-                                                state: {
-                                                    incident,
-                                                },
-                                            })
-                                        }
-                                    >
-                                        <MapPin size={14} />
-                                        Show on map
-                                    </button>
-
-                                    <span>
-                                        <Clock3 size={14} />
-
-                                        {new Date(
-                                            incident.createdAt
-                                        ).toLocaleString()}
-                                    </span>
-
-                                </div>
-
-                            </div>
-
-                        ))}
+                                )}
+                        </>
+                    )}
 
                 </div>
 

@@ -22,8 +22,8 @@ function Settings() {
                     </h2>
 
                     <p className="page-description">
-                        View the current City Nexus platform
-                        configuration and connected services.
+                        Review the platform configuration and
+                        responsibilities of its data services.
                     </p>
 
                 </div>
@@ -81,7 +81,7 @@ function Settings() {
                             </p>
 
                             <h3>
-                                Connected Services
+                                Service Responsibilities
                             </h3>
 
                         </div>
@@ -93,19 +93,18 @@ function Settings() {
                     <div className="summary-content">
 
                         <p>
-                            Weather Service: Active
+                            Weather and traffic observations feed
+                            urban intelligence and incident detection.
                         </p>
 
                         <p>
-                            Traffic Service: Active
+                            Generated alerts are derived from
+                            observation data.
                         </p>
 
                         <p>
-                            City Intelligence: Active
-                        </p>
-
-                        <p>
-                            Alert System: Active
+                            Community Reports use a separate
+                            review workflow.
                         </p>
 
                     </div>
@@ -127,7 +126,7 @@ function Settings() {
                             </p>
 
                             <h3>
-                                Data Platform
+                                Data Stores
                             </h3>
 
                         </div>
@@ -139,11 +138,14 @@ function Settings() {
                     <div className="summary-content">
 
                         <p>
-                            PostgreSQL database connected.
+                            PostgreSQL/PostGIS stores urban
+                            observations, incidents, analytics,
+                            and geospatial data.
                         </p>
 
                         <p>
-                            PostGIS geospatial capabilities enabled.
+                            MongoDB stores user-submitted
+                            Community Reports only.
                         </p>
 
                     </div>
@@ -161,7 +163,7 @@ function Settings() {
                             </p>
 
                             <h3>
-                                Security
+                                Access Control
                             </h3>
 
                         </div>
@@ -173,11 +175,12 @@ function Settings() {
                     <div className="summary-content">
 
                         <p>
-                            City Nexus Backend: Operational
+                            New accounts receive the citizen role.
                         </p>
 
                         <p>
-                            API Services: Healthy
+                            Operator/admin permissions gate report
+                            moderation and incident status changes.
                         </p>
 
                         <p>
