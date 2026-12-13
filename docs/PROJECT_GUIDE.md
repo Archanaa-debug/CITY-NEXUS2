@@ -11,25 +11,28 @@ City Nexus is a Coimbatore urban decision-support prototype combining:
 ## End-to-end demo
 
 1. Start PostgreSQL with PostGIS and apply `backend/src/database/schema.sql`.
-2. Load demonstration reports with `scripts/seed-city-nexus-demo.sql`.
-3. Start the backend from `backend` with `npm run dev`.
-4. Start the frontend from `frontend` with `npm run dev`.
-5. Configure `backend/.env` using `backend/.env.example`, set `AUTH_SECRET` to a long random value, and configure `VITE_API_URL` using `frontend/.env.example`, then open the frontend and create an account or sign in.
-6. Open Command Centre and confirm weather, mobility, risk, and alert status.
-7. Open Incidents and select a report. Use **Show on map** to inspect its location and **Simulate impact** to run the automatic consequence analysis.
-8. In Digital Twin, select Traffic, Humidity, Temperature, Flooding, Accident Risk, Road Disruption, Heat Stress, or All Conditions. Road marker colors and popups change with the selected live layer.
+2. Start MongoDB locally or provide a MongoDB Atlas URI for community reports.
+3. Use Node.js `>=20.19` for the backend and Node.js `^20.19.0 || >=22.12.0` for the Vite frontend. Configure `backend/.env` from `backend/.env.example` without overwriting an existing local file. Set PostgreSQL credentials, `MONGODB_URI`, and a long random `AUTH_SECRET`; configure `VITE_API_URL` from `frontend/.env.example`.
+4. Optionally load the PostgreSQL demonstration incidents with `scripts/seed-city-nexus-demo.sql` on a disposable development database only. The script replaces rows tagged with `properties->>'source' = 'city-nexus-demo'`; inspect it before running and never use it against production or shared data.
+5. Start the backend from `backend` with `npm run dev` and the frontend from `frontend` with `npm run dev`.
+6. Open the frontend and create an account or sign in. Open Command Centre and confirm weather, mobility, risk, and alert status.
+7. Open Incidents. Submit a community report and confirm it appears in **My submitted reports**; it is stored in MongoDB and associated with the signed-in account. An operator/admin account can review all reports in the operator review queue and advance their statuses. Existing PostgreSQL incidents and generated city alerts are shown in separate groups.
+8. Select an existing PostgreSQL incident and use **Show on map** or **Simulate impact**. In Digital Twin, select Traffic, Humidity, Temperature, Flooding, Accident Risk, Road Disruption, Heat Stress, or All Conditions.
 
 For development demonstrations without a working traffic provider, set `TRAFFIC_SIMULATION_ENABLED=true`. The fallback is enabled automatically outside production; production deployments should provide a live traffic source or allow traffic refresh to report unavailable data.
 
-Backend startup applies the project's additive operational schema updates automatically after the base schema is installed. Use `/health` for process liveness and `/health/ready` for PostgreSQL/PostGIS readiness.
+Backend startup applies the project's additive PostgreSQL operational schema updates automatically after the base schema is installed. MongoDB connects independently; if it is unavailable, PostgreSQL-backed City Nexus services can still start, while community-report endpoints return `503`. Use `/health` for process liveness and `/health/ready` for PostgreSQL/PostGIS readiness.
 
-To run the PostgreSQL/PostGIS integration test, set `RUN_DB_INTEGRATION_TESTS=true` in the backend test environment and run `npm test` from `backend`.
+Run the backend unit and HTTP tests with `npm test` from `backend`. The opt-in `npm run test:integration` runs the PostgreSQL/PostGIS and MongoDB integration tests. PostgreSQL integration uses only `DATABASE_TEST_HOST`, `DATABASE_TEST_PORT`, `DATABASE_TEST_NAME`, `DATABASE_TEST_USER`, and `DATABASE_TEST_PASSWORD`; it requires a loopback host, the exact `city_nexus_test` database, and a non-superuser role. Create a dedicated test database and non-superuser role, apply the base schema and operational schema updates, then provide the test credentials through local ignored configuration or process environment variables. Do not reuse production credentials or database names. MongoDB integration uses `MONGODB_TEST_URI`; its default is `mongodb://127.0.0.1:27017/city_nexus_test`. The MongoDB test also requires a loopback host and the exact `city_nexus_test` database and removes only documents created by that test. Never point either integration suite at a production or shared application database.
 
 ## Data model
 
 - Live weather and traffic observations are stored in PostgreSQL and refreshed by backend services.
 - Derived intelligence alerts are calculated from current observations.
-- Community reports are stored in `urban.incidents` with coordinates, severity, lifecycle status, and JSON properties.
+- Existing city incidents and their status history remain in PostgreSQL/PostGIS (`urban.incidents` and `urban.incident_status_history`).
+- User-submitted community reports are stored separately in MongoDB by the Mongoose `CommunityReport` model. `reportedBy` contains the authenticated PostgreSQL user UUID as a string; owners can list their reports at `GET /api/community-reports/mine`, and can edit/delete only while a report is in `reported` status.
+- Community-report routes are under `/api/community-reports`: authenticated users can create reports in the supported categories (`flooding`, `road_damage`, `accident`, `streetlight`, `pollution`, and `water_shortage`) and retrieve their own; operators/admins can list all reports and change report status. Optional coordinates must be supplied as a valid latitude/longitude pair and are stored as GeoJSON Points in `[longitude, latitude]` order with a 2dsphere index.
+- Generated city alerts are calculated from current observations and are not persisted as community reports.
 - User accounts are stored in `urban.users`; passwords use salted `scrypt` hashes and sessions use expiring signed tokens.
 - New accounts receive the `citizen` role by default. Only `operator` and `admin` roles can advance incident statuses or view status history.
 - Incident creation and status changes are recorded in `urban.incident_status_history`.
@@ -37,11 +40,13 @@ To run the PostgreSQL/PostGIS integration test, set `RUN_DB_INTEGRATION_TESTS=tr
 
 ## Recommended presentation scenario
 
-Use the seeded flooding report near Avinashi Road:
+Use the seeded PostgreSQL flooding incident near Avinashi Road:
 
-`community report -> PostgreSQL incident -> Digital Twin marker -> affected region popup -> Butterfly Effect timeline -> response recommendations`
+`community-submitted MongoDB report -> owner-scoped report history`
 
-This demonstrates the project purpose in one coherent flow.
+`seeded PostgreSQL incident -> Digital Twin marker -> affected region popup -> Butterfly Effect timeline -> response recommendations`
+
+These separate flows demonstrate the community-report module alongside the existing City Nexus feature path.
 
 ## Prototype limitations
 

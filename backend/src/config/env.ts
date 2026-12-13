@@ -62,6 +62,25 @@ const corsOrigin = getEnv(
     "http://localhost:5173"
 );
 
+const mongoUri = process.env.MONGODB_URI?.trim() || undefined;
+
+if (mongoUri) {
+    try {
+        const parsedMongoUri = new URL(mongoUri);
+
+        if (
+            !["mongodb:", "mongodb+srv:"].includes(parsedMongoUri.protocol) ||
+            parsedMongoUri.hostname === ""
+        ) {
+            throw new Error();
+        }
+    } catch {
+        throw new Error(
+            "MONGODB_URI must be a valid mongodb or mongodb+srv connection URL."
+        );
+    }
+}
+
 try {
     const parsedOrigin = new URL(corsOrigin);
 
@@ -117,6 +136,8 @@ export const env = {
     databasePassword: getEnv(
         "DATABASE_PASSWORD"
     ),
+
+    mongoUri,
 
     authSecret,
 

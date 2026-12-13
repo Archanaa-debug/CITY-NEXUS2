@@ -11,6 +11,10 @@ import {
     ensureOperationalSchema,
     closeDatabase,
 } from "./database/database.js";
+import {
+    connectMongo,
+    disconnectMongo,
+} from "./database/mongo.js";
 import { ensureAuthSchema } from "./services/authService.js";
 
 
@@ -28,6 +32,20 @@ async function startServer(): Promise<void> {
 
         await ensureAuthSchema();
 
+        if (env.mongoUri) {
+            try {
+                await connectMongo(env.mongoUri);
+            } catch (error) {
+                console.error(
+                    "MongoDB connection unavailable; community report services will be unavailable.",
+                    error instanceof Error ? error.name : "Unknown error"
+                );
+            }
+        } else {
+            console.warn(
+                "MONGODB_URI is not configured; community report services will be unavailable."
+            );
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -141,13 +159,31 @@ async function startServer(): Promise<void> {
             server.close(
                 async () => {
                     clearTimeout(shutdownTimeout);
-                    await closeDatabase();
+                    const closeResults = await Promise.allSettled([
+                        closeDatabase(),
+                        disconnectMongo(),
+                    ]);
+
+                    for (const result of closeResults) {
+                        if (result.status === "rejected") {
+                            console.error(
+                                "Unable to close a database connection cleanly:",
+                                result.reason
+                            );
+                        }
+                    }
 
                     console.log(
                         "City Nexus stopped successfully."
                     );
 
-                    process.exit(0);
+                    process.exit(
+                        closeResults.some(
+                            (result) => result.status === "rejected"
+                        )
+                            ? 1
+                            : 0
+                    );
                 }
             );
         };
@@ -195,7 +231,19 @@ async function startServer(): Promise<void> {
 
         stopDataScheduler();
 
-        await closeDatabase();
+        const closeResults = await Promise.allSettled([
+            closeDatabase(),
+            disconnectMongo(),
+        ]);
+
+        for (const result of closeResults) {
+            if (result.status === "rejected") {
+                console.error(
+                    "Unable to close a database connection cleanly:",
+                    result.reason
+                );
+            }
+        }
 
         process.exit(1);
     }

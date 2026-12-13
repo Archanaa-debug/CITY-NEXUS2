@@ -26,6 +26,7 @@ import cityRiskRoutes from "./routes/cityRiskRoutes.js";
 import dashboardRoutes from "./routes/dashboardRoutes.js";
 import incidentRoutes from "./routes/incidentRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
+import communityReportRoutes from "./routes/communityReportRoutes.js";
 
 const app = express();
 
@@ -456,6 +457,18 @@ app.use(
 
 /*
 |---------------------------------------------------------------------------
+| COMMUNITY REPORT API (MongoDB)
+|---------------------------------------------------------------------------
+*/
+
+app.use(
+    "/api/community-reports",
+    requireAuth,
+    communityReportRoutes
+);
+
+/*
+|---------------------------------------------------------------------------
 | BUTTERFLY EFFECT SIMULATION API
 |---------------------------------------------------------------------------
 */
@@ -534,6 +547,18 @@ app.use(
                 requestId: res.locals.requestId,
             });
 
+            return;
+        }
+
+        if (
+            "type" in error &&
+            error.type === "entity.too.large"
+        ) {
+            res.status(413).json({
+                success: false,
+                message: "Request body exceeds the allowed size.",
+                requestId: res.locals.requestId,
+            });
             return;
         }
 
