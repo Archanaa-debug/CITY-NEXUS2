@@ -11,10 +11,12 @@ import {
     ensureOperationalSchema,
     closeDatabase,
 } from "./database/database.js";
+
 import {
     connectMongo,
     disconnectMongo,
 } from "./database/mongo.js";
+
 import { ensureAuthSchema } from "./services/authService.js";
 
 
@@ -32,13 +34,25 @@ async function startServer(): Promise<void> {
 
         await ensureAuthSchema();
 
+
+        /*
+        |--------------------------------------------------------------------------
+        | Connect MongoDB
+        |--------------------------------------------------------------------------
+        */
+
         if (env.mongoUri) {
             try {
                 await connectMongo(env.mongoUri);
             } catch (error) {
                 console.error(
                     "MongoDB connection unavailable; community report services will be unavailable.",
-                    error instanceof Error ? error.name : "Unknown error"
+                    error instanceof Error
+                        ? {
+                            name: error.name,
+                            message: error.message,
+                        }
+                        : error
                 );
             }
         } else {
@@ -46,6 +60,7 @@ async function startServer(): Promise<void> {
                 "MONGODB_URI is not configured; community report services will be unavailable."
             );
         }
+
 
         /*
         |--------------------------------------------------------------------------
@@ -143,10 +158,12 @@ async function startServer(): Promise<void> {
                     console.error(
                         "Forced shutdown after timeout."
                     );
+
                     process.exit(1);
                 },
                 10_000
             );
+
             shutdownTimeout.unref();
 
 
@@ -159,6 +176,7 @@ async function startServer(): Promise<void> {
             server.close(
                 async () => {
                     clearTimeout(shutdownTimeout);
+
                     const closeResults = await Promise.allSettled([
                         closeDatabase(),
                         disconnectMongo(),
@@ -195,7 +213,6 @@ async function startServer(): Promise<void> {
             "SIGINT",
             () => shutdown("SIGINT")
         );
-
 
         process.on(
             "SIGTERM",
